@@ -26,9 +26,18 @@ footer{text-align:center;color:var(--muted);padding:20px;font-size:12px}
 </head>
 <body>
 <header><div class="wrap"><h1>ANA MOTORS</h1><p>Product Management • Stock Control • Customer Billing</p></div></header>
-<main>
+<section id="authPanel" class="card" style="max-width:460px;margin:22px auto;padding:22px">
+<h2>ANA MOTORS Admin Login</h2>
+<p class="muted">Sign in with your registered Supabase admin account to access the shared bill book.</p>
+<form id="loginForm">
+<div style="margin:12px 0"><label>Admin email</label><input id="loginEmail" type="email" autocomplete="username" required></div>
+<div style="margin:12px 0"><label>Password</label><input id="loginPassword" type="password" autocomplete="current-password" required></div>
+<button class="btn" type="submit">Sign in</button>
+<p id="loginMessage" class="muted" role="status"></p>
+</form></section>
+<main id="appMain" style="display:none">
 <nav class="no-print">
-<button class="active" data-tab="dashboard">Dashboard</button><button data-tab="products">Products & Stock</button><button data-tab="billing">Create Bill</button><button data-tab="history">Sales History</button>
+<button class="active" data-tab="dashboard">Dashboard</button><button data-tab="products">Products & Stock</button><button data-tab="billing">Create Bill</button><button data-tab="history">Sales History</button><button type="button" onclick="signOutAdmin()">Sign out</button>
 </nav>
 <section id="dashboard" class="panel active">
 <div class="grid">
@@ -92,32 +101,52 @@ footer{text-align:center;color:var(--muted);padding:20px;font-size:12px}
 <div class="card"><h2>Sales history</h2><div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Items</th><th>Total</th><th>Payment</th><th class="no-print">Action</th></tr></thead><tbody id="salesRows"></tbody></table></div></div>
 </section>
 </main>
-<footer>ANA MOTORS Stock & Billing • Data is saved in this browser on this device.</footer>
+<footer>ANA MOTORS Stock & Billing • Shared cloud data • Supabase</footer>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
-const KEY='anaMotorsStockBillingV1';
-let db=JSON.parse(localStorage.getItem(KEY)||'{"products":[],"sales":[]}');
+const SUPABASE_URL='https://jolnpsmwrydrmirppcfq.supabase.co';
+const SUPABASE_ANON_KEY='sb_publishable_rxGktXj73XFkBLp-PPxaSQ_Ol6lit2m';
+const supabaseClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);
+let db={products:[],sales:[]};
 let billItems=[];
+let currentAdmin=null;
+let isRefreshing=false;
+const loginForm=document.getElementById('loginForm');
+const loginMessage=document.getElementById('loginMessage');
+loginForm.addEventListener('submit',async e=>{e.preventDefault();loginMessage.textContent='Signing in…';const {data,error}=await supabaseClient.auth.signInWithPassword({email:loginEmail.value.trim(),password:loginPassword.value});if(error){loginMessage.textContent='Login failed: '+error.message;return;}await startAdminSession(data.user);});
+async function startAdminSession(user){
+ currentAdmin=user;
+ const {data:isAdmin,error:adminError}=await supabaseClient.rpc('is_ana_admin');
+ if(adminError||isAdmin!==true){await supabaseClient.auth.signOut();currentAdmin=null;loginMessage.textContent='This account is not registered as an ANA MOTORS admin. Add its Auth user ID to ana_admins first.';return;}
+ document.getElementById('authPanel').style.display='none';document.getElementById('appMain').style.display='block';
+ await loadSharedData();
+}
+async function signOutAdmin(){await supabaseClient.auth.signOut();currentAdmin=null;db={products:[],sales:[]};billItems=[];document.getElementById('appMain').style.display='none';document.getElementById('authPanel').style.display='block';loginPassword.value='';loginMessage.textContent='Signed out.';}
+supabaseClient.auth.getSession().then(async ({data})=>{if(data.session)await startAdminSession(data.session.user);});
+supabaseClient.auth.onAuthStateChange((_event,session)=>{if(!session&&currentAdmin){currentAdmin=null;document.getElementById('appMain').style.display='none';document.getElementById('authPanel').style.display='block';}});
+async function loadSharedData(){if(!currentAdmin||isRefreshing)return;isRefreshing=true;try{const [pr,sr]=await Promise.all([supabaseClient.from('products').select('*').order('created_at',{ascending:true}),supabaseClient.from('sales').select('*').order('created_at',{ascending:false})]);if(pr.error)throw pr.error;if(sr.error)throw sr.error;db.products=(pr.data||[]).map(p=>({id:p.id,name:p.name,code:p.code||'',category:p.category||'',price:Number(p.price),cost:Number(p.cost||0),qty:Number(p.qty),min:Number(p.min_qty||0)}));db.sales=(sr.data||[]).map(s=>({id:s.id,invoice:s.invoice,date:s.sale_date,customer:s.customer,phone:s.phone,items:s.items||[],subtotal:Number(s.subtotal),discount:Number(s.discount),total:Number(s.total),payment:s.payment}));renderAll();invoiceNo.value=nextInvoice();}catch(err){alert('Could not load shared ANA MOTORS data: '+err.message);}finally{isRefreshing=false;}}
+setInterval(()=>{if(currentAdmin&&!document.hidden)loadSharedData();},8000);
 const money=n=>'Rs. '+Number(n||0).toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2});
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function save(){localStorage.setItem(KEY,JSON.stringify(db));renderAll()}
+function save(){renderAll()}
 function showTab(id){document.querySelectorAll('.panel').forEach(x=>x.classList.toggle('active',x.id===id));document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('active',x.dataset.tab===id));if(id==='billing')refreshProductOptions()}
 document.querySelectorAll('nav button').forEach(b=>b.addEventListener('click',()=>showTab(b.dataset.tab)));
 function resetProductForm(){productForm.reset();editId.value='';pCost.value=0;pMin.value=3;productFormTitle.textContent='Add a product'}
-productForm.addEventListener('submit',e=>{e.preventDefault();let id=editId.value||String(Date.now());let old=db.products.find(p=>p.id===id);let p={id,name:pName.value.trim(),code:pCode.value.trim(),category:pCategory.value.trim(),price:+pPrice.value,cost:+pCost.value||0,qty:+pQty.value,min:+pMin.value||0};if(old)Object.assign(old,p);else db.products.push(p);resetProductForm();save()});
+productForm.addEventListener('submit',async e=>{e.preventDefault();if(!currentAdmin)return alert('Please sign in first.');let id=editId.value||crypto.randomUUID();let payload={id,name:pName.value.trim(),code:pCode.value.trim(),category:pCategory.value.trim(),price:+pPrice.value,cost:+pCost.value||0,qty:+pQty.value,min_qty:+pMin.value||0};const {error}=await supabaseClient.from('products').upsert(payload);if(error)return alert('Could not save product: '+error.message);resetProductForm();await loadSharedData();});
 function editProduct(id){let p=db.products.find(x=>x.id===id);if(!p)return;editId.value=p.id;pName.value=p.name;pCode.value=p.code;pCategory.value=p.category;pPrice.value=p.price;pCost.value=p.cost;pQty.value=p.qty;pMin.value=p.min;productFormTitle.textContent='Edit product';window.scrollTo({top:0,behavior:'smooth'})}
-function deleteProduct(id){if(!confirm('Delete this product?'))return;db.products=db.products.filter(p=>p.id!==id);save()}
+async function deleteProduct(id){if(!confirm('Delete this product?'))return;const {error}=await supabaseClient.from('products').delete().eq('id',id);if(error)return alert('Could not delete product: '+error.message);await loadSharedData();}
 function renderProducts(){let q=(productSearch.value||'').toLowerCase();let list=db.products.filter(p=>(p.name+' '+p.code+' '+p.category).toLowerCase().includes(q));productRows.innerHTML=list.length?list.map(p=>`<tr><td><b>${esc(p.name)}</b><div class="muted">${esc(p.category)}</div></td><td>${esc(p.code)}</td><td>${money(p.price)}</td><td>${money(p.cost)}</td><td>${p.qty}</td><td><span class="pill ${p.qty<=p.min?'low':''}">${p.qty<=p.min?'Low stock':'In stock'}</span></td><td class="no-print"><button class="btn small-btn secondary" onclick="editProduct('${p.id}')">Edit</button><button class="btn small-btn danger" onclick="deleteProduct('${p.id}')">Delete</button></td></tr>`).join(''):'<tr><td colspan="7" class="empty">No products found. Add your first product above.</td></tr>'}
 function refreshProductOptions(){billProduct.innerHTML='<option value="">Select product</option>'+db.products.filter(p=>p.qty>0).map(p=>`<option value="${p.id}">${esc(p.name)} — ${money(p.price)} (${p.qty} left)</option>`).join('')}
 function addBillItem(){let p=db.products.find(x=>x.id===billProduct.value),qty=+billQty.value;if(!p||qty<1)return alert('Select a product and enter a valid quantity.');let existing=billItems.find(x=>x.id===p.id);let already=existing?existing.qty:0;if(already+qty>p.qty)return alert('Not enough stock. Available: '+p.qty);if(existing)existing.qty+=qty;else billItems.push({id:p.id,name:p.name,price:p.price,cost:p.cost||0,qty});renderBill()}
 function renderBill(){printedPayment.textContent=payment.value;billRows.innerHTML=billItems.length?billItems.map((x,i)=>`<tr><td>${esc(x.name)}</td><td>${x.qty}</td><td>${money(x.price)}</td><td>${money(x.price*x.qty)}</td><td class="no-print"><button class="btn small-btn danger" onclick="removeBillItem(${i})">Remove</button></td></tr>`).join(''):'<tr><td colspan="5" class="empty">No items added yet.</td></tr>';let sub=billItems.reduce((s,x)=>s+x.price*x.qty,0),disc=Math.min(Math.max(0,+discount.value||0),sub);billTotals.innerHTML=`Subtotal: ${money(sub)}<br>Discount: ${money(disc)}<br><strong>Total: ${money(sub-disc)}</strong>`}
 function removeBillItem(i){billItems.splice(i,1);renderBill()}
 function clearBill(){billItems=[];customerName.value='';customerPhone.value='';discount.value=0;renderBill()}
-function nextInvoice(){return 'ANA-'+new Date().getFullYear()+'-'+String(db.sales.length+1).padStart(4,'0')}
-function completeSale(){if(!billItems.length)return alert('Add at least one item.');for(let x of billItems){let p=db.products.find(p=>p.id===x.id);if(!p||p.qty<x.qty)return alert('Stock changed for '+x.name+'. Please check the quantity.')}let sub=billItems.reduce((s,x)=>s+x.price*x.qty,0),disc=Math.min(Math.max(0,+discount.value||0),sub);let sale={invoice:invoiceNo.value,date:billDate.value,customer:customerName.value.trim()||'Walk-in customer',phone:customerPhone.value.trim(),items:billItems.map(x=>({...x})),subtotal:sub,discount:disc,total:sub-disc,payment:payment.value};sale.items.forEach(x=>db.products.find(p=>p.id===x.id).qty-=x.qty);db.sales.unshift(sale);save();alert('Sale saved and stock updated.');clearBill();invoiceNo.value=nextInvoice();refreshProductOptions()}
+function nextInvoice(){let d=new Date();return 'ANA-'+d.getFullYear()+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0')+'-'+crypto.randomUUID().slice(0,8).toUpperCase()}
+async function completeSale(){if(!currentAdmin)return alert('Please sign in first.');if(!billItems.length)return alert('Add at least one item.');let sub=billItems.reduce((s,x)=>s+x.price*x.qty,0),disc=Math.min(Math.max(0,+discount.value||0),sub);let sale={invoice:invoiceNo.value,date:billDate.value,customer:customerName.value.trim()||'Walk-in customer',phone:customerPhone.value.trim(),items:billItems.map(x=>({...x})),subtotal:sub,discount:disc,total:sub-disc,payment:payment.value};const {error}=await supabaseClient.rpc('complete_ana_sale',{p_sale:sale});if(error){alert('Bill was not saved: '+error.message);return;}await loadSharedData();alert('Bill saved to shared ANA MOTORS database. Both admins can now see it.');clearBill();invoiceNo.value=nextInvoice();refreshProductOptions()}
 function renderSales(){salesRows.innerHTML=db.sales.length?db.sales.map((s,i)=>`<tr><td>${esc(s.invoice)}</td><td>${esc(s.date)}</td><td>${esc(s.customer)}</td><td>${s.items.reduce((a,x)=>a+x.qty,0)}</td><td><b>${money(s.total)}</b></td><td>${esc(s.payment)}</td><td class="no-print"><button class="btn small-btn secondary" onclick="reprintSale(${i})">View / Print</button></td></tr>`).join(''):'<tr><td colspan="7" class="empty">No sales recorded yet.</td></tr>'}
 function reprintSale(i){let s=db.sales[i];let rows=s.items.map(x=>`<tr><td>${esc(x.name)}</td><td>${x.qty}</td><td>${money(x.price)}</td><td>${money(x.qty*x.price)}</td></tr>`).join('');let w=window.open('','_blank');if(!w)return alert('Please allow pop-ups to print invoices.');w.document.write(`<html><head><title>${esc(s.invoice)}</title><style>body{font:14px Arial;padding:28px;color:#172334;border:2px solid #14243b;margin:18px}h1{margin-bottom:4px;text-align:center;letter-spacing:3px;font-size:30px}h2{text-align:center;font-size:13px;letter-spacing:2px;margin-top:0;border-bottom:3px double #14243b;padding-bottom:16px}table{width:100%;border-collapse:collapse;margin-top:25px}td,th{padding:11px;border-bottom:1px solid #ddd;text-align:left}th{background:#14243b;color:white;text-transform:uppercase;font-size:11px}.right{text-align:right;line-height:2}.meta{background:#f8fafc;padding:12px;border:1px solid #dce4ee;border-radius:6px;line-height:1.8}.grand{font-size:21px;border-top:2px solid #14243b;padding-top:8px}footer{text-align:center;border-top:1px solid #ddd;padding-top:16px;margin-top:30px;font-size:12px}</style></head><body><h1>ANA MOTORS</h1><h2>SALES INVOICE</h2><div class="meta"><b>Invoice:</b> ${esc(s.invoice)}<br><b>Date:</b> ${esc(s.date)}<br><b>Customer:</b> ${esc(s.customer)}<br><b>Phone:</b> ${esc(s.phone)}</div><table><tr><th>Item</th><th>Qty</th><th>Price</th><th>Amount</th></tr>${rows}</table><p class="right">Subtotal: ${money(s.subtotal)}<br>Discount: ${money(s.discount)}<br><b class="grand">TOTAL: ${money(s.total)}</b><br>Payment: ${esc(s.payment)}</p><footer><b>THANK YOU FOR YOUR BUSINESS!</b><br>Please keep this invoice for your records.</footer><script>window.onload=()=>window.print()<\/script></body></html>`);w.document.close()}
 function renderDashboard(){let units=db.products.reduce((a,p)=>a+p.qty,0),low=db.products.filter(p=>p.qty<=p.min);statProducts.textContent=db.products.length;statUnits.textContent=units;statLow.textContent=low.length;statSales.textContent=money(db.sales.reduce((a,s)=>a+s.total,0));const profitOf=s=>s.total-s.items.reduce((v,x)=>v+((x.cost||0)*x.qty),0);statProfit.textContent=money(db.sales.reduce((a,s)=>a+profitOf(s),0));const byDate={};db.sales.forEach(s=>{const d=s.date||'Date not recorded';if(!byDate[d])byDate[d]={income:0,cost:0,profit:0};byDate[d].income+=s.total;byDate[d].cost+=s.items.reduce((v,x)=>v+((x.cost||0)*x.qty),0);byDate[d].profit+=profitOf(s)});const dates=Object.keys(byDate).sort((a,b)=>b.localeCompare(a));dailyProfitRows.innerHTML=dates.length?dates.map(d=>`<tr><td>${esc(d)}</td><td>${money(byDate[d].income)}</td><td>${money(byDate[d].cost)}</td><td><b>${money(byDate[d].profit)}</b></td></tr>`).join(''):'<tr><td colspan="4" class="empty">No sales recorded yet.</td></tr>';lowStockList.innerHTML=low.length?low.map(p=>`<div style="padding:7px 0;border-bottom:1px solid var(--line)"><b>${esc(p.name)}</b> — ${p.qty} left (alert at ${p.min})</div>`).join(''):'No products need restocking.'}
 function renderAll(){renderProducts();renderDashboard();renderSales();refreshProductOptions();renderBill()}
-billDate.value=new Date().toISOString().slice(0,10);invoiceNo.value=nextInvoice();renderAll();
+billDate.value=new Date().toISOString().slice(0,10);
 </script>
 </body></html>
